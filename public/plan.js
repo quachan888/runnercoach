@@ -134,11 +134,14 @@ window.RC_PLAN = (() => {
     const startKm = Math.max(+profile.weeklyKm || runs * 3, runs * 3);
     let peakKm = Math.max(d.peakKm * RUNS_FACTOR[runs], startKm * 1.05);
     peakKm = Math.min(peakKm, startKm * Math.pow(1.1, Math.max(1, n - 1)));   // keep growth near 10%/week
-    const startLong = Math.max(+profile.longestKm || 0, startKm * 0.3, 3);
+    // First long run: about 30% of current weekly volume, capped at 75% of this distance's
+    // peak long run so the plan always has room to build.
+    const startLong = Math.max(3, Math.min(startKm * 0.3, d.peakLong * 0.75));
     let peakLong = Math.min(d.peakLong, peakKm * (runs === 3 ? 0.5 : 0.42));
-    peakLong = Math.max(peakLong, Math.min(startLong, d.peakLong));
     if (profile.dist === 'full') peakLong = Math.max(peakLong, Math.min(24, d.peakLong));
     if (profile.dist === 'half') peakLong = Math.max(peakLong, Math.min(16, d.peakLong));
+    // The peak long run is always longer than the first one (at least +25%, up to the distance cap).
+    peakLong = Math.max(peakLong, Math.min(d.peakLong, startLong * 1.25));
 
     const taperF = { 0: [], 1: [0.55], 2: [0.75, 0.5], 3: [0.8, 0.65, 0.45] }[taper];
     const taperL = { 0: [], 1: [0], 2: [0.65, 0], 3: [0.75, 0.55, 0] }[taper];

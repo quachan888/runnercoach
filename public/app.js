@@ -9,53 +9,95 @@ const app = $('#app');
 const KEY = 'runnercoach.v1';
 
 // ---------------- state & storage ----------------
+// Two modes: "server" (signed in, data lives in the API, localStorage is a cache) and
+// "local" (static hosting / no account: data lives only in this browser).
 let state = { profile: null, status: {}, acts: [] };
 let plan = null;
 const ls = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
 };
-const saved = ls.get(KEY);
-if (saved && typeof saved === 'object') state = { profile: saved.profile || null, status: saved.status || {}, acts: saved.acts || [] };
+const LOCAL_ONLY = 'runnercoach.localOnly';
+const srv = { mode: 'boot', available: false, user: null, strava: { enabled: false, connected: false } };
+const cacheKey = () => srv.user ? KEY + ':' + srv.user.email : KEY;
+const loadCache = () => {
+  const d = ls.get(cacheKey());
+  state = d && typeof d === 'object' ? { profile: d.profile || null, status: d.status || {}, acts: d.acts || [] } : { profile: null, status: {}, acts: [] };
+};
 
-// Optional cloud sync when hosted as a Claude artifact (per-person private db). Falls back to localStorage.
-const cloud = { db: null, base: null, ready: false, busy: {}, again: {} };
-async function cloudWrite(name, data) {
-  if (!cloud.ready) return;
-  if (cloud.busy[name]) { cloud.again[name] = true; return; }
-  cloud.busy[name] = true;
-  try { await cloud.db.doc(cloud.base + name).set(data()); } catch (e) { console.warn('sync failed', e); }
-  cloud.busy[name] = false;
-  if (cloud.again[name]) { cloud.again[name] = false; cloudWrite(name, data); }
+async function api(method, path, body) {
+  const res = await fetch('/api' + path, {
+    method, credentials: 'same-origin',
+    headers: body !== undefined || method !== 'GET' ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : method !== 'GET' ? '{}' : undefined,
+  });
+  let data = null; try { data = await res.json(); } catch {}
+  if (!res.ok) { const e = new Error(data?.error || `Request failed (${res.status})`); e.status = res.status; throw e; }
+  return data;
 }
-const mainDoc = () => ({ profile: state.profile, status: state.status });
-const actsDoc = () => ({ list: state.acts });
-function save(what = 'all') {
-  ls.set(KEY, state);
-  if (what === 'all' || what === 'main') cloudWrite('main', mainDoc);
-  if (what === 'all' || what === 'acts') cloudWrite('acts', actsDoc);
+
+// Persist locally, then push the specific change to the server when signed in.
+function save(op) {
+  ls.set(cacheKey(), state);
+  if (srv.mode !== 'server' || !op) return;
+  const call = {
+    profile: () => api('PUT', '/profile', { profile: state.profile }),
+    log: d => api('PUT', '/logs/' + d, state.status[d] || {}),
+    addActs: list => api('POST', '/activities', { acts: list }),
+    delAct: id => api('DELETE', '/activities/' + encodeURIComponent(id)),
+    all: () => api('PUT', '/state', state),
+  }[op[0]];
+  call(op[1]).catch(e => {
+    if (e.status === 401) { srv.user = null; srv.mode = 'auth'; route(); toast('Your session ended. Sign in again.'); }
+    else toast('Not saved to your account: ' + e.message);
+  });
 }
-(async () => {
+
+async function boot() {
+  try { srv.user = (await api('GET', '/me')).user; srv.available = true; } catch { srv.available = false; }
+  if (!srv.available) { srv.mode = 'local'; loadCache(); }
+  else if (srv.user) await enterServer();
+  else if (ls.get(LOCAL_ONLY)) { srv.mode = 'local'; loadCache(); }
+  else srv.mode = 'auth';
+  document.querySelector('#nav a[href="#account"]').hidden = !srv.available;
+  const flag = new URLSearchParams(location.search).get('strava');
+  if (flag) {
+    history.replaceState(null, '', location.pathname + location.hash);
+    toast({ connected: 'Strava connected. Syncing your runs…', denied: 'Strava access was not granted.', scope: 'Allow “View data about your activities” to sync runs.' }[flag] || 'Could not connect Strava.');
+    if (flag === 'connected') stravaSync();
+  }
+  rebuild(); route();
+}
+
+async function enterServer() {
+  const d = await api('GET', '/state');
+  srv.user = d.user; srv.strava = d.strava; srv.mode = 'server';
+  ls.del(LOCAL_ONLY);
+  const local = ls.get(KEY);
+  // First sign-in on this browser: move data kept without an account into the account.
+  if (!d.profile && !d.acts.length && local && (local.profile || local.acts?.length)) {
+    state = { profile: local.profile || null, status: local.status || {}, acts: local.acts || [] };
+    const up = await api('PUT', '/state', state);
+    state = { profile: up.profile, status: up.status, acts: up.acts };
+    ls.del(KEY);
+    toast('Your browser data was saved to your account.');
+  } else state = { profile: d.profile, status: d.status, acts: d.acts };
+  ls.set(cacheKey(), state);
+}
+
+async function stravaSync(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
   try {
-    if (!window.claude || typeof window.claude.use !== 'function') return;
-    const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
-    if (!db || !user) return;
-    const id = await user.id();
-    if (!id) return;
-    cloud.db = db; cloud.base = 'data/users/' + id + '/';
-    const [m, a] = await Promise.all([db.doc(cloud.base + 'main').get(), db.doc(cloud.base + 'acts').get()]);
-    cloud.ready = true;
-    let changed = false;
-    if (m.exists) { const d = m.data(); state.profile = d.profile || null; state.status = { ...(d.status || {}) }; changed = true; }
-    else if (!m.metadata?.fromCache && state.profile) cloudWrite('main', mainDoc);
-    if (a.exists) { state.acts = [...(a.data().list || [])]; changed = true; }
-    else if (!a.metadata?.fromCache && state.acts.length) cloudWrite('acts', actsDoc);
-    if (changed) { ls.set(KEY, state); rebuild(); route(); }
-  } catch (e) { console.warn('cloud unavailable', e); }
-})();
+    const r = await api('POST', '/strava/sync');
+    srv.strava = r.strava;
+    state.acts.push(...r.added); ls.set(cacheKey(), state);
+    toast(r.added.length ? `${r.added.length} new run${r.added.length === 1 ? '' : 's'} from Strava.` : 'Strava is up to date.');
+  } catch (e) { toast(e.message); if (e.status === 401) srv.strava.connected = false; }
+  route();
+}
 
 function rebuild() { plan = state.profile ? PL.generate(state.profile) : null; }
-rebuild();
 
 // ---------------- derived data ----------------
 const actsOn = date => state.acts.filter(a => a.date === date);
@@ -83,12 +125,12 @@ function currentWeekIndex() {
   return plan.weeks.findIndex(w => t >= w.start && t <= ymd(addDays(parse(w.start), 6)));
 }
 function overall() {
-  const t = today(); let due = 0, done = 0, all = 0;
+  const t = today(); let due = 0, done = 0, all = 0, missed = 0;
   for (const w of plan.weeks) for (const s of w.sessions) {
     all++;
-    if (s.date <= t) { due++; if (sessionStatus(s).code === 'done') done++; }
+    if (s.date <= t) { due++; const c = sessionStatus(s).code; if (c === 'done') done++; if (c === 'missed') missed++; }
   }
-  return { due, done, all, pct: due ? Math.round(done / due * 100) : 0 };
+  return { due, done, all, missed, pct: due ? Math.round(done / due * 100) : 0 };
 }
 function runsLast7() {
   const dates = new Set(state.acts.map(a => a.date));
@@ -127,15 +169,18 @@ function personalLine() {
 }
 
 // ---------------- routing ----------------
-const ROUTES = ['dashboard', 'plan', 'import', 'coach', 'goal'];
+const ROUTES = ['dashboard', 'plan', 'import', 'coach', 'goal', 'account'];
 function route() {
+  if (srv.mode === 'boot') return;
+  if (srv.mode === 'auth') { viewAuth(); return; }
   let r = location.hash.slice(1);
   if (!ROUTES.includes(r)) r = 'dashboard';
-  if (!state.profile && r !== 'import') r = 'goal';
+  if (r === 'account' && !srv.available) r = 'dashboard';
+  if (!state.profile && r !== 'import' && r !== 'account') r = 'goal';
   for (const a of document.querySelectorAll('#nav a')) {
     if (a.getAttribute('href') === '#' + r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
-  ({ dashboard: viewDashboard, plan: viewPlan, import: viewImport, coach: viewCoach, goal: viewGoal })[r]();
+  ({ dashboard: viewDashboard, plan: viewPlan, import: viewImport, coach: viewCoach, goal: viewGoal, account: viewAccount })[r]();
 }
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
 
@@ -163,9 +208,9 @@ app.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act, date = b.dataset.date;
-  if (act === 'done') { state.status[date] = { ...(state.status[date] || {}), s: 'done' }; save('main'); route(); toast('Nice work. Logged.'); }
+  if (act === 'done') { state.status[date] = { ...(state.status[date] || {}), s: 'done' }; save(['log', date]); route(); toast('Nice work. Logged.'); }
   if (act === 'log') openLog(date);
-  if (act === 'del-act') { state.acts = state.acts.filter(a => a.id !== b.dataset.id); save('acts'); route(); }
+  if (act === 'del-act') { state.acts = state.acts.filter(a => a.id !== b.dataset.id); save(['delAct', b.dataset.id]); route(); }
   if (act === 'tab') { coachTab = b.dataset.tab; viewCoach(); }
 });
 
@@ -190,7 +235,7 @@ function openLog(date) {
       const sv = f.s.value; const km = parseFloat(dlg.querySelector('#lkm').value); const note = dlg.querySelector('#lnote').value.trim();
       const rec = {}; if (sv) rec.s = sv; if (!isNaN(km)) rec.km = km; if (note) rec.note = note;
       if (Object.keys(rec).length) state.status[date] = rec; else delete state.status[date];
-      save('main'); route();
+      save(['log', date]); route();
     }
     dlg.remove();
   });
@@ -222,35 +267,50 @@ function viewDashboard() {
   const phaseRuns = [];
   for (const x of plan.weeks) { const l = phaseRuns[phaseRuns.length - 1]; if (l && l.p === x.phase) l.n++; else phaseRuns.push({ p: x.phase, n: 1 }); }
 
+  // Plan progress for the gauge: share of the plan's days already behind you.
+  const span = Math.max(1, daysBetween(plan.startDate, p.date));
+  const prog = Math.round(Math.min(1, Math.max(0, daysBetween(plan.startDate, today()) / span)) * 100);
+  const run7 = runsLast7();
+  const tile = (v, l, cls = '') => `<div class="stat ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+
   app.innerHTML = `
-  <section class="hero"><div class="wrap grid">
-    <div>
-      <p class="small" style="opacity:.9">${hi}</p>
-      <p class="quote">“${esc(QUOTE[0])}”</p>
-      <p class="quote-by">— ${esc(QUOTE[1])}</p>
-      <p class="lead">${esc(personalLine())}</p>
-      ${w ? `<div class="small" style="margin-top:14px">This week · ${wk} of ${w.km} km</div><div class="prog"><i style="width:${Math.min(100, wk / w.km * 100)}%"></i></div>` : ''}
-      <div class="stats">
-        <div class="stat"><div class="v">${w ? `${wi + 1}/${plan.total}` : '–'}</div><div class="l">Week of plan</div></div>
-        <div class="stat"><div class="v">${w ? w.phase : '–'}</div><div class="l">Phase</div></div>
-        <div class="stat"><div class="v">${o.pct}%</div><div class="l">Sessions done (${o.done}/${o.due} due)</div></div>
-        <div class="stat"><div class="v">${runsLast7()}</div><div class="l">Runs in last 7 days</div></div>
+  <section class="hero"><div class="wrap">
+    <div class="grid">
+      <div class="panel">
+        <p class="small hello">${hi}</p>
+        <p class="quote">“${esc(QUOTE[0])}”</p>
+        <p class="quote-by">— ${esc(QUOTE[1])}</p>
+        <p class="lead" style="margin-top:18px">${esc(personalLine())}</p>
+        ${w ? `<div class="row small" style="justify-content:space-between;margin-top:auto;padding-top:18px"><span>This week</span><span class="mute">${wk} / ${w.km} km</span></div><div class="prog"><i style="width:${Math.min(100, wk / w.km * 100)}%"></i></div>` : ''}
+      </div>
+      <div class="panel count">
+        <div class="race">${esc(d.label)} · ${fmtDate(p.date, { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+        <svg class="gauge" viewBox="0 0 200 118" role="img" aria-label="Plan ${prog}% complete">
+          <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="var(--bar)" stroke-width="22" pathLength="100"/>
+          <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="${prog >= 100 ? 'var(--good)' : 'var(--accent)'}" stroke-width="22" pathLength="100" stroke-dasharray="${prog} 100"/>
+          <text class="ends" x="20" y="116" text-anchor="middle">Start</text><text class="ends" x="180" y="116" text-anchor="middle">Race</text>
+          <text x="100" y="96" text-anchor="middle" fill="#fff" style="font:600 22px Outfit,sans-serif">${prog}%</text>
+        </svg>
+        <div class="num">${Math.max(0, left)}<small>${left === 1 ? 'day' : 'days'}</small></div>
+        <div class="sub">to race day${p.goalSec ? ` · goal ${fmtTime(p.goalSec)}` : ''}</div>
+        <div class="today">${todayBox}
+          ${todays && sessionStatus(todays).code !== 'done' ? `<div class="row" style="margin-top:12px"><button class="primary" data-act="done" data-date="${todays.date}">Mark done</button><button data-act="log" data-date="${todays.date}">Log…</button></div>` : ''}
+        </div>
       </div>
     </div>
-    <div class="bib">
-      <div class="race">${esc(d.label)} · ${fmtDate(p.date, { day: 'numeric', month: 'short', year: 'numeric' })}</div>
-      <div class="num">${Math.max(0, left)}</div>
-      <div class="sub">${left === 1 ? 'day' : 'days'} to go${p.goalSec ? ` · goal ${fmtTime(p.goalSec)}` : ''}</div>
-      <div class="today">${todayBox}
-        ${todays && sessionStatus(todays).code !== 'done' ? `<div class="row" style="margin-top:10px"><button class="primary" data-act="done" data-date="${todays.date}" style="background:#c83a22;color:#fff;border-color:#c83a22">Mark done</button><button data-act="log" data-date="${todays.date}" style="color:#16181d;border-color:#d0d3da">Log…</button></div>` : ''}
-      </div>
+    <div class="stats">
+      ${tile(w ? `${wi + 1}<small>/${plan.total}</small>` : '–', 'Week of plan')}
+      ${tile(w ? w.phase : '–', 'Phase')}
+      ${tile(`${o.pct}<small>%</small>`, `Sessions done (${o.done}/${o.due} due)`, o.due && o.pct >= 80 ? 'good' : '')}
+      ${tile(run7, 'Runs in last 7 days', run7 >= (p.runs || 3) ? 'good' : '')}
+      ${o.missed ? tile(o.missed, `Missed session${o.missed === 1 ? '' : 's'}`, 'bad') : ''}
     </div>
   </div></section>
 
   ${w ? `<section class="sec"><div class="wrap">
     <h2>This week</h2>
     <p class="mute">${esc(PHASE_FOCUS[w.phase])}</p>
-    <div class="week" style="border-color:var(--track)">${w.sessions.map(s => sessionRow(s)).join('')}</div>
+    <div class="week current">${w.sessions.map(s => sessionRow(s)).join('')}</div>
   </div></section>` : ''}
 
   <section class="sec"><div class="wrap">
@@ -277,7 +337,7 @@ function viewPlan() {
       const done = w.sessions.filter(s => sessionStatus(s).code === 'done').length;
       return `<details class="week${i === wi ? ' current' : ''}" ${i === wi || (wi < 0 && i === 0) ? 'open' : ''}>
         <summary><span class="wk-n">W${i + 1}</span>
-          <span><span class="chip ph-${w.phase}">${w.phase}</span>${w.recovery ? ' <span class="chip" style="background:#5b6170">Recovery</span>' : ''}
+          <span><span class="chip ph-${w.phase}">${w.phase}</span>${w.recovery ? ' <span class="chip" style="background:#c7c7cc">Recovery</span>' : ''}
             <span class="wk-meta"> ${fmtDate(w.start, { day: 'numeric', month: 'short' })} · <b>${w.km} km</b> · ${w.sessions.length} runs</span></span>
           <span class="wk-r">${done}/${w.sessions.length} · ${act} km<div class="prog"><i style="width:${Math.min(100, act / w.km * 100)}%"></i></div></span>
         </summary>
@@ -293,6 +353,7 @@ function viewImport() {
   app.innerHTML = `<section class="sec"><div class="wrap">
     <h1>Import runs</h1>
     <p class="mute">Files are read in your browser. Only date, distance, time, average heart rate and title are kept.</p>
+    ${stravaCard()}
     <div class="cols">
       <div>
         <label class="drop" id="drop" tabindex="0"><b>Drop files here</b>
@@ -308,7 +369,7 @@ function viewImport() {
         <p><b>Strava (all history):</b> strava.com → Settings → My Account → Download or delete your account → Request your archive. Unzip the email download and import <code>activities.csv</code>.</p>
         <p><b>Garmin Connect (activity list):</b> connect.garmin.com → Activities → All activities → filter Running → scroll to load the range you want → Export CSV.</p>
         <p><b>Single run:</b> open the activity on Strava (⋯ → Export GPX) or Garmin Connect (⚙ → Export to GPX / TCX).</p>
-        <p class="small mute">Direct API sync isn’t built in: Strava’s API needs a small server to hold its client secret, and Garmin’s Health/Activity API requires an approved business developer account. See the README for an optional Strava sync server.</p>
+        <p class="small mute">Garmin’s activity API needs an approved business developer account, so use the export, or connect Garmin to Strava and sync from there.</p>
       </div>
     </div>
   </div></section>
@@ -329,7 +390,7 @@ function viewImport() {
       <td><button class="sm ghost" data-act="del-act" data-id="${esc(a.id)}" aria-label="Delete run">Remove</button></td></tr>`).join('')}
     </tbody></table>${acts.length > 200 ? '<p class="mute small">Showing the latest 200.</p>' : ''}` : '<p class="mute">No runs yet.</p>'}
     <h3 style="margin-top:28px">Backup</h3>
-    <p class="mute small">Your data is saved in this browser${cloud.ready ? ' and synced to your account' : ''}. Copy a backup to move it to another device.</p>
+    <p class="mute small">${srv.mode === 'server' ? 'Your data is saved to your account.' : 'Your data is saved in this browser only.'} Copy a backup to move it to another device.</p>
     <div class="row"><button id="bk-copy">Copy backup</button><button id="bk-dl">Download backup</button><label class="btn" for="bk-in" style="margin:0">Restore from file</label><input id="bk-in" type="file" accept=".json" class="hidden"></div>
   </div></section>`;
 
@@ -343,7 +404,7 @@ function viewImport() {
     const from = ymd(addDays(parse(plan?.startDate || today()), -182));
     const kept = fresh.filter(a => a.date >= from);
     state.acts.push(...kept);
-    save('acts');
+    save(['addActs', kept]);
     viewImport();
     $('#imp-msg').innerHTML = `<p class="focus">${kept.length} new run${kept.length === 1 ? '' : 's'} imported${got.length - kept.length ? `, ${got.length - kept.length} skipped (duplicates or older than 6 months before the plan)` : ''}.${errors.length ? '<br>' + errors.map(esc).join('<br>') : ''}</p>`;
   };
@@ -357,8 +418,9 @@ function viewImport() {
     e.preventDefault();
     const date = $('#md').value, km = parseFloat($('#mk').value), sec = PL.parseTime($('#mt').value);
     if (!date || !(km > 0)) return;
-    state.acts.push({ id: 'manual-' + Date.now(), date, km, sec, hr: 0, name: 'Manual entry', src: 'Manual' });
-    save('acts'); viewImport(); toast('Run added.');
+    const run = { id: 'manual-' + Date.now(), date, km, sec, hr: 0, name: 'Manual entry', src: 'Manual' };
+    state.acts.push(run);
+    save(['addActs', [run]]); viewImport(); toast('Run added.');
   });
 
   const backup = () => JSON.stringify({ app: 'runnercoach', v: 1, ...state });
@@ -378,7 +440,7 @@ function viewImport() {
       const d = JSON.parse(await e.target.files[0].text());
       if (d.app !== 'runnercoach') throw 0;
       state = { profile: d.profile || null, status: d.status || {}, acts: d.acts || [] };
-      save(); rebuild(); toast('Backup restored.'); location.hash = '#dashboard'; route();
+      save(['all']); rebuild(); toast('Backup restored.'); location.hash = '#dashboard'; route();
     } catch { toast('That file is not a Runner Coach backup.'); }
   });
 }
@@ -427,7 +489,6 @@ function viewGoal() {
         <div class="hint">Used to set training paces. Leave empty to train by effort.</div></div>
       <div class="field"><label for="g-wk">Current weekly distance (km)</label><input id="g-wk" name="weeklyKm" type="number" min="0" max="250" step="any" inputmode="numeric" value="${p.weeklyKm ?? ''}" placeholder="Average of the last 4 weeks">
         <div class="hint" id="g-wk-hint">${state.acts.length ? '' : 'Tip: import your runs first and this is filled in for you.'}</div></div>
-      <div class="field"><label for="g-long">Longest run recently (km)</label><input id="g-long" name="longestKm" type="number" min="0" max="80" step="any" inputmode="decimal" value="${p.longestKm ?? ''}"></div>
       <div class="field"><label for="g-day">Long run day</label><select id="g-day" name="longDay"><option value="sun" ${p.longDay !== 'sat' ? 'selected' : ''}>Sunday</option><option value="sat" ${p.longDay === 'sat' ? 'selected' : ''}>Saturday</option></select></div>
       <div class="field"><label for="g-name">Your first name <span class="mute">(optional)</span></label><input id="g-name" name="name" maxlength="30" value="${esc(p.name || '')}"></div>
     </div>
@@ -443,7 +504,6 @@ function viewGoal() {
     const recent = state.acts.filter(a => a.date >= from);
     if (recent.length) {
       f.weeklyKm.value = Math.round(recent.reduce((x, a) => x + a.km, 0) / 4);
-      f.longestKm.value = Math.max(...recent.map(a => a.km)).toFixed(1);
       $('#g-wk-hint').textContent = `Filled in from ${recent.length} imported runs in the last 4 weeks.`;
     }
   }
@@ -451,7 +511,7 @@ function viewGoal() {
     const fd = new FormData(f);
     return {
       dist: fd.get('dist'), runs: +fd.get('runs'), date: fd.get('date'), goalSec: PL.parseTime(fd.get('goal')),
-      weeklyKm: fd.get('weeklyKm') === '' ? 0 : +fd.get('weeklyKm'), longestKm: fd.get('longestKm') === '' ? 0 : +fd.get('longestKm'),
+      weeklyKm: fd.get('weeklyKm') === '' ? 0 : +fd.get('weeklyKm'),
       longDay: fd.get('longDay'), name: String(fd.get('name') || '').trim(),
       start: state.profile && !fd.get('restart') ? state.profile.start : today(),
     };
@@ -474,11 +534,101 @@ function viewGoal() {
     const q = read();
     if (!q.date || q.date <= today()) { toast('Pick a race date in the future.'); return; }
     const fresh = !state.profile;
-    state.profile = q; save('main'); rebuild();
+    state.profile = q; save(['profile']); rebuild();
     toast(fresh ? 'Your plan is ready. Let’s go!' : 'Plan updated.');
     location.hash = '#dashboard'; route();
   });
 }
 
-route();
+// ---------------- accounts & Strava ----------------
+function stravaCard() {
+  if (srv.mode !== 'server' || !srv.strava.enabled) return '';
+  const st = srv.strava;
+  return `<div class="card" style="margin:16px 0"><h3>Strava sync</h3>
+    ${st.connected
+      ? `<p>Connected${st.athlete ? ' as <b>' + esc(st.athlete) + '</b>' : ''}.${st.lastSync ? ' Last sync ' + esc(new Date(st.lastSync).toLocaleString()) + '.' : ''}</p>
+         <div class="row"><button class="primary" id="st-sync">Sync runs now</button><a class="btn" href="#account">Manage</a></div>`
+      : `<p class="mute">Connect once and pull your runs straight from Strava, no export needed.</p>
+         <a class="btn primary" href="/api/strava/connect">Connect Strava</a>`}</div>`;
+}
+app.addEventListener('click', e => { if (e.target.id === 'st-sync') stravaSync(e.target); });
+
+function viewAuth() {
+  let mode = 'login';
+  const render = () => {
+    app.innerHTML = `<section class="hero"><div class="wrap">
+      <h1>${mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
+      <p class="lead">Your plan, logged sessions and runs, saved to your account and on every device.</p>
+    </div></section>
+    <section class="sec"><div class="wrap"><div style="max-width:440px">
+      <form id="auth">
+        <div class="field"><label for="a-email">Email</label><input id="a-email" name="email" type="email" autocomplete="email" required></div>
+        <div class="field"><label for="a-pw">Password</label><input id="a-pw" name="password" type="password" minlength="8" required
+          autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}">${mode === 'register' ? '<div class="hint">At least 8 characters.</div>' : ''}</div>
+        <div id="a-err" class="hint" role="alert" style="color:var(--bad)"></div>
+        <div class="row"><button class="primary">${mode === 'login' ? 'Sign in' : 'Create account'}</button>
+          <button type="button" class="ghost" id="a-switch">${mode === 'login' ? 'New here? Create an account' : 'Have an account? Sign in'}</button></div>
+      </form>
+      <p class="mute small" style="margin-top:24px"><a href="#" id="a-local">Continue without an account</a>: data stays in this browser only.</p>
+    </div></div></section>`;
+    $('#a-switch').addEventListener('click', () => { mode = mode === 'login' ? 'register' : 'login'; render(); });
+    $('#a-local').addEventListener('click', e => { e.preventDefault(); ls.set(LOCAL_ONLY, 1); srv.mode = 'local'; loadCache(); rebuild(); route(); });
+    $('#auth').addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = e.target, btn = f.querySelector('button.primary');
+      btn.disabled = true; $('#a-err').textContent = '';
+      try {
+        await api('POST', mode === 'login' ? '/auth/login' : '/auth/register', { email: f.email.value, password: f.password.value });
+        await enterServer(); rebuild(); location.hash = state.profile ? '#dashboard' : '#goal'; route();
+      } catch (err) { $('#a-err').textContent = err.message; btn.disabled = false; }
+    });
+  };
+  render();
+}
+
+function viewAccount() {
+  if (srv.mode !== 'server') {
+    app.innerHTML = `<section class="sec"><div class="wrap"><div style="max-width:560px"><h1>Account</h1>
+      <p>You are using Runner Coach without an account, so your data lives in this browser only.</p>
+      <p class="mute">Create an account to keep it safe, use it on other devices and sync runs from Strava. Your current data moves into the new account.</p>
+      <button class="primary" id="ac-signin">Sign in or create an account</button></div></div></section>`;
+    $('#ac-signin').addEventListener('click', () => { ls.del(LOCAL_ONLY); srv.mode = 'auth'; route(); });
+    return;
+  }
+  const st = srv.strava;
+  app.innerHTML = `<section class="sec"><div class="wrap"><div style="max-width:560px">
+    <h1>Account</h1>
+    <p>Signed in as <b>${esc(srv.user.email)}</b></p>
+    <div class="row"><button id="ac-out">Sign out</button></div>
+    ${st.enabled ? `<h2 style="margin-top:32px">Strava</h2>
+      ${st.connected ? `<p>Connected${st.athlete ? ' as <b>' + esc(st.athlete) + '</b>' : ''}.</p>
+        <div class="row"><button class="primary" id="st-sync">Sync runs now</button><button id="ac-strava-off">Disconnect</button></div>`
+      : '<a class="btn primary" href="/api/strava/connect">Connect Strava</a>'}` : ''}
+    <h2 style="margin-top:32px">Delete account</h2>
+    <p class="mute small">Removes your account, plan, logs and runs from the server. This cannot be undone. Download a backup from Import first if you want to keep a copy.</p>
+    <button id="ac-del">Delete my account</button>
+  </div></div></section>`;
+  $('#ac-out').addEventListener('click', async () => {
+    try { await api('POST', '/auth/logout'); } catch {}
+    ls.del(cacheKey()); srv.user = null; srv.mode = 'auth'; state = { profile: null, status: {}, acts: [] }; rebuild(); route();
+  });
+  $('#ac-strava-off')?.addEventListener('click', async () => {
+    try { srv.strava = (await api('POST', '/strava/disconnect')).strava; toast('Strava disconnected.'); } catch (e) { toast(e.message); }
+    viewAccount();
+  });
+  $('#ac-del').addEventListener('click', async () => {
+    if (!confirm('Delete your account and all its data? This cannot be undone.')) return;
+    try {
+      await api('DELETE', '/me');
+      ls.del(cacheKey()); srv.user = null; srv.mode = 'auth'; state = { profile: null, status: {}, acts: [] }; rebuild(); route();
+      toast('Account deleted.');
+    } catch (e) { toast(e.message); }
+  });
+}
+
+const clock = $('#clock');
+const tick = () => { clock.textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
+tick(); setInterval(tick, 15000);
+
+boot();
 }

@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="theme-color" content="#000000">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Runner Coach</title>
-<meta name="claude:search" content="A running training planner: pick a race distance, goal date and runs per week, and it builds a week-by-week plan with a tracker that ticks off sessions from imported Strava or Garmin activities. A dashboard greets you with a countdown, today's workout and a motivation line, plus coaching notes on preparation, diet, recovery and race day. Looks like a race bib on a red running-track band.">
+<meta name="claude:search" content="A running training planner: pick a race distance, goal date and runs per week, and it builds a week-by-week plan with a tracker that ticks off sessions from imported Strava or Garmin activities. A dashboard greets you with a countdown, today's workout and a motivation line, plus coaching notes on preparation, diet, recovery and race day. Black and charcoal dashboard with Garmin-blue charts, a plan-progress gauge and green or red status tiles; training phases use heart-rate zone colours.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,6 +20,7 @@
       <a href="#import">Import</a>
       <a href="#coach">Coaching</a>
       <a href="#goal">Goal</a>
+      <a href="#account" hidden>Account</a>
     </nav>
   </div>
 </header>
@@ -26,6 +28,8 @@
 <main id="app">
   <section class="hero"><div class="wrap"><p class="loading">Loading your training…</p></div></section>
 </main>
+
+<footer class="foot"><div class="wrap bar"><span class="brand">Runner Coach</span><span id="clock" aria-label="Current time"></span></div></footer>
 
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="data.js"></script>
