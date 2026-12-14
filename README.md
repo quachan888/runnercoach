@@ -15,7 +15,15 @@ npm run dev            # http://localhost:3333, restarts on change
 npm test               # API tests (uses an in-memory DB and a fake Strava)
 ```
 
-Docker: `docker build -t runnercoach . && docker run -p 3333:3333 -v rc-data:/data --env-file .env runnercoach`. The SQLite file lives in the `/data` volume. Run behind HTTPS in production and set `PUBLIC_URL=https://…` so cookies are marked `Secure`.
+## Deploy (Docker + Cloudflare Tunnel)
+
+1. In Cloudflare Zero Trust → Networks → Tunnels, create a tunnel and add a public hostname (e.g. `run.example.com`) pointing to **`http://app:3333`**. Copy the tunnel token.
+2. On the server: `cp .env.example .env`, then set `PUBLIC_URL=https://run.example.com` and `TUNNEL_TOKEN=…` (plus Strava keys if used; the Strava callback domain is `run.example.com`).
+3. `docker compose up -d --build`. To update later: `git pull && docker compose up -d --build`.
+
+The app has no public port: `cloudflared` connects out to Cloudflare, and the app listens on `127.0.0.1:3333` only. The SQLite database lives in the `rc-data` volume and survives rebuilds. Static files are sent with `Cache-Control: no-cache` and API responses with `no-store`, so Cloudflare never serves a stale app or someone else's data. Leave Cloudflare's **Rocket Loader** off: the page's Content-Security-Policy blocks the scripts it injects.
+
+Without a tunnel (orange-cloud proxied DNS to the server), publish port 3333 instead and keep `NODE_ENV=production` so the client IP is read from `X-Forwarded-For`.
 
 ## Features
 

@@ -18,6 +18,10 @@ export function createApp({ db, config }) {
     delUser: db.prepare('DELETE FROM users WHERE id = ?'),
   };
 
+  const publicOrigin = new URL(config.publicUrl).origin;
+  const safeHost = o => { try { return new URL(o).host; } catch { return null; } };
+
+  // Behind Cloudflare (tunnel or proxy) the client IP arrives in X-Forwarded-For.
   if (config.trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
@@ -34,14 +38,17 @@ export function createApp({ db, config }) {
 
   // ---------- API ----------
   const api = express.Router();
+  // Never let Cloudflare or a browser cache API responses (they're per user).
+  api.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   api.use(express.json({ limit: '5mb' }));
   api.use(auth.loadUser);
   // CSRF: state-changing calls must be same-origin JSON (cross-site forms can't send application/json without CORS).
   api.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD') return next();
     if (!req.is('application/json')) return res.status(415).json({ error: 'Send JSON.' });
+    // Behind Cloudflare the Host header may be rewritten, so also accept PUBLIC_URL's origin.
     const origin = req.headers.origin;
-    if (origin && new URL(origin).host !== req.headers.host) return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    if (origin && origin !== publicOrigin && safeHost(origin) !== req.headers.host) return res.status(403).json({ error: 'Cross-origin request blocked.' });
     next();
   });
 
@@ -107,7 +114,8 @@ export function createApp({ db, config }) {
   app.use('/api', api);
 
   // ---------- frontend ----------
-  app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: config.production ? '1h' : 0 }));
+  // no-cache = always revalidate (ETag), so a new deploy shows up at once even through Cloudflare's edge cache.
+  app.use(express.static(PUBLIC_DIR, { index: 'index.html', setHeaders: res => res.setHeader('Cache-Control', 'no-cache') }));
 
   return app;
 }

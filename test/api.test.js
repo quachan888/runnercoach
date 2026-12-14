@@ -136,6 +136,8 @@ test('rejects cross-site and non-JSON writes', async () => {
   const c = client();
   await c('POST', '/api/auth/register', { email: 'csrf@x.io', password: 'longenough' });
   assert.equal((await c('PUT', '/api/profile', { profile }, { Origin: 'https://evil.example' })).status, 403);
+  // Behind Cloudflare the Host header can differ from the public origin: PUBLIC_URL's origin is allowed.
+  assert.equal((await c('PUT', '/api/profile', { profile }, { Origin: 'http://localhost' })).status, 200);
   const form = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'a=1' });
   assert.equal(form.status, 415);
 });

@@ -1,0 +1,29 @@
+# App + Cloudflare Tunnel. The app is not exposed on a public port: cloudflared
+# connects out to Cloudflare and forwards https://your-domain to http://app:3333.
+# Set TUNNEL_TOKEN and PUBLIC_URL in .env (see .env.example).
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3333
+      DATABASE_PATH: /data/runnercoach.db
+    volumes:
+      - rc-data:/data
+    ports:
+      - "127.0.0.1:3333:3333"   # local access only (for testing or a host-level cloudflared)
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  rc-data:
