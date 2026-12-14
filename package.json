@@ -1,0 +1,27 @@
+{
+  "name": "runnercoach",
+  "version": "2.0.0",
+  "description": "Running training planner: plan, tracker, imports, Strava sync and coaching",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.js",
+    "dev": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env --watch server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/quachan888/runnercoach.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/quachan888/runnercoach/issues"
+  },
+  "homepage": "https://github.com/quachan888/runnercoach#readme",
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}
