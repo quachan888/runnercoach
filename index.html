@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runner Coach</title>
+<meta name="claude:search" content="A running training planner: pick a race distance, goal date and runs per week, and it builds a week-by-week plan with a tracker that ticks off sessions from imported Strava or Garmin activities. A dashboard greets you with a countdown, today's workout and a motivation line, plus coaching notes on preparation, diet, recovery and race day. Looks like a race bib on a red running-track band.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="#dashboard">Runner Coach</a>
+    <nav id="nav" class="scroll">
+      <a href="#dashboard">Dashboard</a>
+      <a href="#plan">Plan</a>
+      <a href="#import">Import</a>
+      <a href="#coach">Coaching</a>
+      <a href="#goal">Goal</a>
+    </nav>
+  </div>
+</header>
+
+<main id="app">
+  <section class="hero"><div class="wrap"><p class="loading">Loading your training…</p></div></section>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="data.js"></script>
+<script src="plan.js"></script>
+<script src="importers.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
